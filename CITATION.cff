@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+title: "Visual Memory Task Analysis"
+message: "If you use this repository, please cite the associated paper."
+type: software
+authors:
+  - family-names: Pettini
+    given-names: Leonardo
+abstract: "Analysis code and anonymised behavioural data for a visual recognition memory experiment."
+preferred-citation:
+  type: article
+  authors:
+    - family-names: Pettini
+      given-names: Leonardo
+    - family-names: Bogler
+      given-names: Christiane
+    - family-names: Doeller
+      given-names: Christian F.
+    - family-names: Haynes
+      given-names: John-Dylan
+  title: "Synthesis and perceptual scaling of high-resolution naturalistic images using Stable Diffusion"
+  journal: "Behavior Research Methods"
+  year: 2025
+  volume: 58
+  issue: 1
+  start: 24
+  doi: 10.3758/s13428-025-02889-8

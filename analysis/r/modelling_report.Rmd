@@ -1,0 +1,571 @@
+---
+title: "Bayesian Modelling of the Visual Memory Task"
+author: "Analysis report — visual-memory-task-analysis - Leonardo Pettini"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    mathjax: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+
+library(brms)
+library(ggplot2)
+library(dplyr)
+library(readr)
+library(tidyr)
+library(tidybayes)
+library(latex2exp)
+library(showtext)
+library(kableExtra)
+library(scales)
+library(purrr)
+library(patchwork)
+library(bayesplot)
+library(paletteer)
+library(stringr)
+
+# Computer Modern font is bundled in assets/fonts/ for reproducibility.
+# If rendering fails, ensure the .otf file is present at that path.
+font_add("Computer Modern",
+         regular = file.path("..", "..", "assets", "fonts", "cmunrm.otf"))
+font_add(family = "CMU Serif",
+         regular = file.path("..", "..", "assets", "fonts", "cmunrm.otf"))
+showtext_auto()
+showtext_opts(dpi = 300)
+
+# Load fitted model (run fit_model.R to generate)
+bayesian_model <- readRDS("bayesian_model.rds")
+
+# Load data — block re-indexed 1–6 to match model fitting
+task_data <- read_csv("../../data/responses.csv", show_col_types = FALSE) %>%
+  mutate(block = block + 1)
+```
+
+# Overview
+
+This report documents the statistical analysis of the visual memory task.
+Participants completed a recognition memory task over six blocks, with targets
+varying in difficulty (easy, medium, hard) and repetition status (repeated vs.
+non-repeated). The analysis proceeds in two stages: (1) descriptive statistics
+summarising observed accuracy patterns, and (2) Bayesian hierarchical modelling
+to estimate fixed and random effects and test directional hypotheses.
+
+---
+
+# Descriptive Statistics
+
+Mean accuracy by block, difficulty, and target condition (repeated vs. non-repeated),
+aggregated first within participants (to avoid pseudoreplication) and then across.
+Error bars show ±1 SE across participants. Because responses are binary
+(left/right choice), chance performance is 0.5.
+
+```{r accuracy-by-block, fig.width=10, fig.height=4}
+# Within-participant means
+participant_averages <- task_data %>%
+  group_by(participant_id, block, difficulty, target_condition) %>%
+  summarise(correct_mean = mean(correct, na.rm = TRUE), .groups = "drop")
+
+# Across-participant means and SE
+group_averages <- participant_averages %>%
+  group_by(block, difficulty, target_condition) %>%
+  summarise(
+    group_mean = mean(correct_mean, na.rm = TRUE),
+    group_se   = sd(correct_mean, na.rm = TRUE) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    line_type        = ifelse(target_condition == "repeated", "solid", "dashed"),
+    target_condition = factor(target_condition,
+                              levels = c("repeated", "non_repeated"),
+                              labels = c("Repeated", "Non-repeated")),
+    difficulty       = factor(difficulty,
+                              levels = c("hard", "medium", "easy"),
+                              labels = c("Hard", "Medium", "Easy"))
+  )
+
+p1 <- ggplot(group_averages,
+             aes(x = block, y = group_mean,
+                 colour = target_condition, linetype = line_type)) +
+  geom_point(size = 2) +
+  geom_line(aes(group = interaction(difficulty, target_condition)),
+            linewidth = 0.8) +
+  geom_errorbar(aes(ymin = group_mean - group_se,
+                    ymax = group_mean + group_se),
+                width = 0.2, linewidth = 0.5) +
+  geom_hline(yintercept = 0.5, linetype = "dotted",
+             colour = "darkgrey", linewidth = 0.8) +
+  scale_colour_manual(values = c("black", "gray30")) +
+  scale_linetype_identity() +
+  scale_x_continuous(breaks = unique(group_averages$block)) +
+  scale_y_continuous(breaks = seq(0.5, 1, by = 0.1), limits = c(0.45, 1)) +
+  facet_wrap(~difficulty, nrow = 1) +
+  labs(x = "Block", y = "Mean accuracy", colour = "Target condition") +
+  theme_classic(base_size = 16, base_family = "Computer Modern") +
+  theme(
+    aspect.ratio    = 1,
+    legend.position = "right",
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold", size = 14),
+    axis.title = element_text(size = 14),
+    axis.text  = element_text(size = 12)
+  )
+
+p1
+```
+
+```{r accuracy-by-difficulty, fig.width=10, fig.height=4}
+# Accuracy by difficulty and block (block as colour, difficulty on x-axis),
+# faceted by target condition.
+block_colors <- c("#e7c1ba", "#d19aa5", "#b66a8a", "#934f7b", "#62305e", "#2d172c")
+
+group_difficulty_summary <- participant_averages %>%
+  group_by(block, difficulty, target_condition) %>%
+  summarise(
+    group_mean = mean(correct_mean, na.rm = TRUE),
+    group_se   = sd(correct_mean, na.rm = TRUE) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    block            = factor(block),
+    difficulty       = factor(difficulty,
+                              levels = c("hard", "medium", "easy"),
+                              labels = c("Hard", "Medium", "Easy")),
+    target_condition = factor(target_condition,
+                              levels = c("repeated", "non_repeated"),
+                              labels = c("Repeated", "Non-repeated"))
+  )
+
+p2 <- ggplot(group_difficulty_summary,
+             aes(x = difficulty, y = group_mean, colour = block)) +
+  geom_point(position = position_dodge(width = 0), size = 2) +
+  geom_line(aes(group = block), position = position_dodge(width = 0),
+            linewidth = 0.8) +
+  geom_errorbar(aes(ymin = group_mean - group_se,
+                    ymax = group_mean + group_se),
+                position = position_dodge(width = 0),
+                width = 0.2, linewidth = 0.6) +
+  geom_hline(yintercept = 0.5, linetype = "dotted",
+             colour = "darkgrey", linewidth = 0.8) +
+  scale_colour_manual(values = block_colors) +
+  scale_y_continuous(breaks = seq(0.5, 1, by = 0.1), limits = c(0.45, 1)) +
+  facet_wrap(~target_condition, nrow = 1) +
+  labs(x = "Difficulty level", y = "Mean accuracy", colour = "Block") +
+  theme_classic(base_size = 16, base_family = "Computer Modern") +
+  theme(
+    aspect.ratio    = 1,
+    legend.position = "right",
+    strip.background = element_blank(),
+    strip.text    = element_text(face = "bold", size = 14,
+                                 family = "Computer Modern"),
+    axis.title    = element_text(size = 14, family = "Computer Modern"),
+    axis.text     = element_text(size = 12, family = "Computer Modern"),
+    legend.text   = element_text(family = "Computer Modern", size = 12),
+    legend.title  = element_text(family = "Computer Modern", size = 13)
+  )
+
+p2
+```
+
+The next plot asks the same question from a different angle: at each
+difficulty level, how do blocks separate, and does that depend on repetition?
+
+```{r accuracy-collapsed, fig.width=5, fig.height=4}
+# Accuracy collapsed across blocks — overall difficulty × condition summary.
+group_difficulty_block_collapsed <- participant_averages %>%
+  group_by(difficulty, target_condition) %>%
+  summarise(
+    group_mean = mean(correct_mean, na.rm = TRUE),
+    group_se   = sd(correct_mean, na.rm = TRUE) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    difficulty       = factor(difficulty,
+                              levels = c("hard", "medium", "easy"),
+                              labels = c("Hard", "Medium", "Easy")),
+    target_condition = factor(target_condition,
+                              levels = c("repeated", "non_repeated"),
+                              labels = c("Repeated", "Non-repeated"))
+  )
+
+p3 <- ggplot(group_difficulty_block_collapsed,
+             aes(x = difficulty, y = group_mean)) +
+  geom_point(size = 1.2) +
+  geom_line(aes(group = target_condition, linetype = target_condition),
+            linewidth = 0.8, alpha = 0.6) +
+  geom_errorbar(aes(ymin = group_mean - group_se,
+                    ymax = group_mean + group_se),
+                width = 0.2, linewidth = 0.4) +
+  geom_hline(yintercept = 0.5, linetype = "longdash",
+             colour = "black", linewidth = 0.8) +
+  annotate("text", x = 2.7, y = 0.51, label = "Chance level",
+           hjust = 0, vjust = -0.5, size = 5, family = "Computer Modern") +
+  scale_y_continuous(breaks = seq(0.5, 1, by = 0.1), limits = c(0.45, 1)) +
+  labs(x = "Difficulty level", y = "Mean accuracy",
+       linetype = "Target condition") +
+  theme_classic(base_size = 16, base_family = "Computer Modern") +
+  theme(
+    aspect.ratio    = 1,
+    legend.position = "right",
+    strip.background = element_blank(),
+    strip.text   = element_text(face = "bold", size = 14,
+                                family = "Computer Modern"),
+    axis.title   = element_text(size = 14, family = "Computer Modern"),
+    axis.text    = element_text(size = 12, family = "Computer Modern"),
+    legend.text  = element_text(family = "Computer Modern", size = 12),
+    legend.title = element_text(family = "Computer Modern", size = 13)
+  )
+
+ggsave("../../figures/memory_results_average.svg", p3, width = 5, height = 4,
+       dpi = 300)
+p3
+```
+
+Finally, we collapse over blocks to show the overall pattern:
+
+1. Is there an overall difficulty gradient?
+2. Is there an overall repeated-target benefit?
+
+# Model Specification
+
+The model is a Bayesian hierarchical logistic regression. Each trial is treated
+as a Bernoulli outcome; participant-level varying intercepts and block slopes
+capture individual differences in baseline accuracy and learning rate.
+
+## Likelihood
+
+For trial $i$ of participant $j$, binary accuracy $y_{ij}$ follows:
+
+$$y_{ij} \sim \text{Bernoulli}(p_{ij})$$
+
+The log-odds of a correct response is a linear function of fixed effects and
+participant-level random effects:
+
+$$
+\begin{aligned}
+\text{logit}(p_{ij}) \; = \; &\beta_0
+  + \beta_1 \, \text{block}_{ij}
+  + \beta_2 \, \text{difficulty}_{ij}
+  + \beta_3 \, \text{condition}_{ij} \\
+  +\; &\beta_4 \,(\text{block} \times \text{difficulty})_{ij}
+  + \beta_5 \,(\text{block} \times \text{condition})_{ij} \\
+  +\; &\beta_6 \,(\text{difficulty} \times \text{condition})_{ij}
+  + \beta_7 \,(\text{block} \times \text{difficulty} \times \text{condition})_{ij} \\
+  +\; &u_{0j} + u_{1j} \, \text{block}_{ij}
+\end{aligned}
+$$
+
+where *condition* denotes target condition (repeated vs. non-repeated).
+
+The predictor includes main effects, two-way interactions, and a three-way
+interaction.
+
+## Hierarchical Structure
+
+Participant-level varying intercepts $u_{0j}$ and block slopes $u_{1j}$ are
+drawn jointly from a bivariate normal distribution:
+
+$$
+\begin{pmatrix} u_{0j} \\ u_{1j} \end{pmatrix}
+\sim \text{MVNormal}\!\left(
+  \mathbf{0},\; \boldsymbol{\Sigma}
+\right)
+$$
+
+$\boldsymbol{\Sigma}$ is parameterised by standard deviations $\sigma_{u_0}$,
+$\sigma_{u_1}$ and their correlation $\rho$, estimated from the data.
+
+## Priors
+
+Priors are weakly informative on the log-odds scale.
+
+$$
+\begin{aligned}
+\beta_k &\sim \mathcal{N}(0,\; 2) \quad \text{for all } k \\
+\sigma_{u_0},\; \sigma_{u_1} &\sim \text{Half-Cauchy}(0,\; 1) \\
+\boldsymbol{\Omega} &\sim \text{LKJ}(2)
+\end{aligned}
+$$
+
+LKJ(2) is used for random-effect correlations.
+Half-Cauchy(0, 1) is used for random-effect standard deviations.
+
+## MCMC Settings
+
+Sampling settings:
+
+1. 4 chains for convergence diagnostics
+2. 10,000 iterations each (5,000 warmup)
+3. `adapt_delta = 0.95` to reduce divergent transitions
+4. Fixed seed (42) for reproducibility
+
+To refit from scratch, run `fit_model.R`.
+
+# Model Results
+
+## Parameter Estimates
+
+All estimates are reported on the log-odds scale.
+
+How to read this table:
+
+1. `Estimate`: posterior mean effect direction and magnitude
+2. `95% CI`: plausible range for the effect
+3. `Rhat` and ESS: chain-mixing and effective sample diagnostics
+
+We require $\hat{R} < 1.01$ for all parameters and adequate bulk/tail ESS.
+
+
+```{r model-summary, results='asis'}
+summary_table <- summary(bayesian_model)$fixed %>%
+  as_tibble(rownames = "Parameter") %>%
+  mutate(Parameter = case_when(
+    Parameter == "Intercept"                                    ~ "Intercept",
+    Parameter == "block"                                        ~ "Block",
+    Parameter == "difficultyhard"                               ~ "Hard (vs. Easy)",
+    Parameter == "difficultymedium"                             ~ "Medium (vs. Easy)",
+    Parameter == "target_conditionrepeated"                     ~ "Repeated (vs. Non-repeated)",
+    Parameter == "block:difficultyhard"                         ~ "Block × Hard",
+    Parameter == "block:difficultymedium"                       ~ "Block × Medium",
+    Parameter == "block:target_conditionrepeated"               ~ "Block × Repeated",
+    Parameter == "difficultyhard:target_conditionrepeated"      ~ "Hard × Repeated",
+    Parameter == "difficultymedium:target_conditionrepeated"    ~ "Medium × Repeated",
+    Parameter == "block:difficultyhard:target_conditionrepeated"  ~ "Block × Hard × Repeated",
+    Parameter == "block:difficultymedium:target_conditionrepeated" ~ "Block × Medium × Repeated",
+    TRUE ~ Parameter
+  )) %>%
+  rename(
+    `Estimate`      = Estimate,
+    `Est. Error`    = Est.Error,
+    `95% CI Lower`  = `l-95% CI`,
+    `95% CI Upper`  = `u-95% CI`,
+    `Rhat`          = Rhat,
+    `Bulk ESS`      = Bulk_ESS,
+    `Tail ESS`      = Tail_ESS
+  ) %>%
+  mutate(across(where(is.numeric), ~format(round(., 3), nsmall = 3)))
+
+summary_table %>%
+  kbl(caption = "Bayesian model summary (log-odds scale)",
+      align = "c", booktabs = TRUE) %>%
+  kable_classic(full_width = FALSE) %>%
+  add_header_above(c(" " = 1, "Posterior" = 4, "Diagnostics" = 3))
+```
+
+## Quick Screen: Parameters with 95% CI Excluding Zero
+
+This is a quick screen of parameters whose 95% credible interval excludes zero.
+The directional hypothesis tests below are the main inferential results.
+
+```{r credible-effects}
+summary_data     <- as.data.frame(summary(bayesian_model)$fixed)
+credible_effects <- subset(summary_data, `l-95% CI` > 0 | `u-95% CI` < 0)
+print(credible_effects)
+```
+
+# Hypothesis Tests
+
+Directional hypotheses are tested with `brms::hypothesis()`.
+
+For each directional claim, we report:
+
+1. Posterior probability $P(H \mid \text{data})$
+2. Evidence ratio: posterior odds of the hypothesis against its complement,
+   $\text{ER} = P(\beta > 0 \mid \text{data}) / P(\beta \leq 0 \mid \text{data})$
+
+Because the model uses treatment contrasts,
+with *easy* and *non-repeated* as reference levels, the tests labelled as
+"main effects" below (H1–H4) are conditional on the reference cell, not
+marginal averages. For example, H1 (`block > 0`) tests whether accuracy
+improves across blocks specifically for easy, non-repeated trials.
+```{r hypotheses, results='asis'}
+hypotheses_list <- c(
+  # Main effects
+  "block > 0",                                                   # H1: Learning over blocks
+  "difficultymedium < 0",                                        # H2: Medium harder than easy
+  "difficultyhard < 0",                                          # H3: Hard harder than easy
+  "target_conditionrepeated > 0",                                # H4: Repetition benefit
+
+  # Two-way interactions
+  "block:target_conditionrepeated > 0",                          # H5: Repetition enhances learning
+  "block:difficultyhard < 0",                                    # H6: Learning attenuated in hard
+  "block:difficultymedium < 0",                                  # H7: Learning attenuated in medium
+  "difficultyhard:target_conditionrepeated > 0",                 # H8: Repetition offsets hard penalty
+  "difficultymedium:target_conditionrepeated > 0",               # H9: Repetition offsets medium penalty
+
+  # Three-way interactions
+  "block:difficultyhard:target_conditionrepeated > 0",           # H10: Learning × hard × repetition
+  "block:difficultymedium:target_conditionrepeated > 0"          # H11: Learning × medium × repetition
+)
+
+hh  <- hypothesis(bayesian_model, hypotheses_list)
+tab <- hh$hypothesis %>%
+  select(Hypothesis, Estimate, Est.Error, CI.Lower, CI.Upper,
+         Evid.Ratio, Post.Prob) %>%
+  rename(
+    `Log-Odds`         = Estimate,
+    `Est. Error`       = Est.Error,
+    `95% CI Lower`     = CI.Lower,
+    `95% CI Upper`     = CI.Upper,
+    `Evidence Ratio`   = Evid.Ratio,
+    `Post. Probability` = Post.Prob
+  ) %>%
+  mutate(Hypothesis = case_when(
+    grepl("(block) > 0",                                          Hypothesis, fixed = TRUE) ~ "H1. block > 0",
+    grepl("(difficultymedium) < 0",                               Hypothesis, fixed = TRUE) ~ "H2. medium < 0",
+    grepl("(difficultyhard) < 0",                                 Hypothesis, fixed = TRUE) ~ "H3. hard < 0",
+    grepl("(target_conditionrepeated) > 0",                       Hypothesis, fixed = TRUE) ~ "H4. repeated > 0",
+    grepl("(block:target_conditionrepeated) > 0",                 Hypothesis, fixed = TRUE) ~ "H5. block × repeated > 0",
+    grepl("(block:difficultyhard) < 0",                           Hypothesis, fixed = TRUE) ~ "H6. block × hard < 0",
+    grepl("(block:difficultymedium) < 0",                         Hypothesis, fixed = TRUE) ~ "H7. block × medium < 0",
+    grepl("(difficultyhard:target_conditionrepeated) > 0",        Hypothesis, fixed = TRUE) ~ "H8. hard × repeated > 0",
+    grepl("(difficultymedium:target_conditionrepeated) > 0",      Hypothesis, fixed = TRUE) ~ "H9. medium × repeated > 0",
+    grepl("(block:difficultyhard:target_conditionrepeated) > 0",  Hypothesis, fixed = TRUE) ~ "H10. block × hard × repeated > 0",
+    grepl("(block:difficultymedium:target_conditionrepeated) > 0",Hypothesis, fixed = TRUE) ~ "H11. block × medium × repeated > 0",
+    TRUE ~ Hypothesis
+  ))
+
+align_vec <- map_chr(tab, ~ifelse(is.numeric(.x), "r", "l"))
+
+tab %>%
+  mutate(across(where(is.numeric), ~format(round(., 2), nsmall = 2))) %>%
+  kbl(caption = "Bayesian directional hypothesis tests",
+      align = align_vec, booktabs = TRUE) %>%
+  kable_classic(full_width = FALSE) %>%
+  add_header_above(c(" " = 1, "Posterior" = 4, "Evidence" = 2))
+```
+
+# Posterior Distributions
+
+## Parameter Credible Intervals
+
+This plot shows posterior uncertainty for key parameters.
+
+Reading guide:
+
+1. Dot/center: posterior median
+2. Thick bar: 95% credible interval
+3. Thin bar: 99% credible interval
+4. Red dashed line at 0: no-effect reference on the log-odds scale
+
+```{r posterior-intervals, fig.width=8, fig.height=6}
+term_labels <- c(
+  "b_Intercept"                                       = "Intercept",
+  "b_block"                                           = "Block",
+  "b_difficultyhard"                                  = "Hard (vs. Easy)",
+  "b_difficultymedium"                                = "Medium (vs. Easy)",
+  "b_target_conditionrepeated"                        = "Repeated (vs. Non-repeated)",
+  "b_block:target_conditionrepeated"                  = "Block × Repeated",
+  "b_block:difficultyhard"                            = "Block × Hard",
+  "b_block:difficultymedium"                          = "Block × Medium",
+  "b_difficultyhard:target_conditionrepeated"         = "Hard × Repeated",
+  "b_difficultymedium:target_conditionrepeated"       = "Medium × Repeated",
+  "b_block:difficultyhard:target_conditionrepeated"   = "Block × Hard × Repeated",
+  "b_block:difficultymedium:target_conditionrepeated" = "Block × Medium × Repeated",
+  "sd_participant_id__Intercept"                      = "SD: Random Intercept",
+  "sd_participant_id__block"                          = "SD: Random Block Slope"
+)
+
+# The model was fitted before anonymisation so random-effect parameters carry
+# the old grouping name. Rename in the draws object so labels stay consistent
+# with the anonymised data. No refitting needed.
+draws_raw <- as_draws_array(bayesian_model,
+                             variable = c(
+                               names(term_labels)[!grepl("sd_participant_id", names(term_labels))],
+                               "sd_prolific_participant_id__Intercept",
+                               "sd_prolific_participant_id__block"
+                             ),
+                             regex = FALSE)
+
+posterior_draws <- posterior::rename_variables(
+  draws_raw,
+  `sd_participant_id__Intercept` = `sd_prolific_participant_id__Intercept`,
+  `sd_participant_id__block`     = `sd_prolific_participant_id__block`
+)
+color_scheme_set("blue")
+
+mcmc_intervals(posterior_draws, prob = 0.95, prob_outer = 0.99) +
+  geom_vline(xintercept = 0, colour = "#E41A1C",
+             linetype = "dashed", linewidth = 0.7) +
+  scale_y_discrete(
+    name   = NULL,
+    labels = term_labels,
+    limits = rev(names(term_labels)),
+    expand = expansion(add = c(0.5, 1))
+  ) +
+  labs(
+    title    = "Posterior parameter estimates",
+    subtitle = "Median with 95% and 99% credible intervals",
+    x        = "Effect size (log-odds)"
+  ) +
+  theme_minimal(base_size = 12, base_family = "CMU Serif") +
+  theme(
+    plot.title           = element_text(face = "bold", size = 14),
+    plot.subtitle        = element_text(colour = "gray40"),
+    axis.text.y          = element_text(size = 10, margin = margin(r = 25),
+                                        hjust = 1),
+    panel.grid.major.y   = element_blank(),
+    plot.title.position  = "plot"
+  )
+```
+
+## Posterior Predictive Check
+
+Model fit is checked by posterior simulation:
+
+1. Draw parameter samples from the posterior
+2. Simulate 100 synthetic datasets
+3. Compare observed vs simulated response distributions within difficulty levels
+
+Good fit means observed bars (dark) are close to simulated bars (light).
+
+```{r posterior-predictive-check, fig.width=8, fig.height=4}
+pp_check(bayesian_model, type = "bars_grouped", group = "difficulty",
+         ndraws = 100) +
+  labs(
+    title    = "Posterior predictive check",
+    subtitle = "Observed (dark) vs. 100 posterior predictive datasets (light), grouped by difficulty"
+  ) +
+  theme_classic(base_size = 12)
+```
+
+# Convergence Diagnostics
+
+We inspect trace plots and standard diagnostics for all key parameters.
+Reliable posterior inference requires:
+
+1. Overlapping, trend-free chains
+2. No persistent drifting behavior
+3. $\hat{R} < 1.01$ and adequate bulk/tail ESS
+
+```{r trace-plots, fig.width=20, fig.height=20}
+mcmc_trace(posterior_draws, pars = names(term_labels)) +
+  labs(
+    title    = "MCMC trace plots",
+    subtitle = "Four chains; well-mixed chains indicate convergence",
+    x = "Iteration", y = "Value"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(
+    plot.title          = element_text(face = "bold", size = 12),
+    plot.subtitle       = element_text(colour = "gray40"),
+    panel.grid.major.y  = element_blank(),
+    plot.title.position = "plot"
+  )
+```
+
+```{r rhat-ess, fig.width=10, fig.height=6}
+# Full brms diagnostic plots (trace + density per parameter)
+# Use original parameter names from the fitted model for brms plot()
+plot_vars <- gsub("sd_participant_id__", "sd_prolific_participant_id__",
+                  names(term_labels))
+plot(bayesian_model, variable = plot_vars, ask = FALSE)
+```
+
+If these diagnostics are clean, the posterior summaries above can be interpreted
+as stable estimates rather than artifacts of poor sampling.

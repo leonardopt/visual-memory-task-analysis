@@ -1,0 +1,30 @@
+# Participant ID mapping — contains PII, never commit
+data/participant_id_mapping.csv
+
+# Internal data notes — not for public repo
+data/DATA_PROVENANCE.md
+
+# Raw JATOS downloads
+data_prolific/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.uv/
+
+# R
+.Rproj.user/
+.Rhistory
+.RData
+*.Rproj
+
+# R model cache (large binaries — refit from source or host on OSF/Zenodo)
+*.rds
+
+# Jupyter
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store

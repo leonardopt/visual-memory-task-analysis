@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "visual-memory-task-analysis"
+version = "1.0.0"
+description = "Analysis code for a Bayesian hierarchical study of visual recognition memory"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas",
+    "numpy",
+    "matplotlib",
+    "seaborn",
+    "scipy",
+    "notebook",
+    "ipykernel",
+]
+
+[tool.setuptools]
+packages = ["utils"]
